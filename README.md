@@ -1,211 +1,286 @@
-# BaggageChain v2 — Upgrade Guide
+# BaggageChain
 
-This package contains **only the new and changed files** for upgrading your working v1 system to production-grade v2. Do not replace your entire project — copy the files as described below.
+> Secure, tamper-proof airline baggage tracking powered by blockchain smart contracts.
+
+BaggageChain records every baggage movement immutably on-chain, giving passengers real-time visibility and giving airlines a verifiable, manipulation-resistant audit trail across the full handling lifecycle — from check-in kiosk to baggage claim.
 
 ---
 
-## What's new in v2
+## Architecture
 
-| Feature | Status |
+```
+IoT Scanner / Kiosk
+      │
+      │  HMAC-signed request
+      ▼
+Oracle Middleware  ──►  KMS (key management)
+      │                       │
+      │                       ▼
+      │               Sign transaction
+      │                       │
+      ▼                       ▼
+  Validation            Sui Blockchain
+  (Zod schemas)        (Move contracts)
+      │                       │
+      ▼                       ▼
+Baggage Service         Event Listener
+      │                       │
+      ▼                       ▼
+Notification Service    Event Indexer
+(Email / SMS)                 │
+                              ▼
+                       Dashboard API  ──►  Admin Frontend
+                              │
+                              ▼
+                       Passenger Tracker (QR / direct link)
+```
+
+---
+
+## Smart Contracts (Move)
+
+Five on-chain modules handle the full baggage lifecycle:
+
+| Module | Responsibility |
 |---|---|
-| `flight_manifest.move` — 5th Move module | New |
-| HMAC request signing — re-enabled and fixed | Fixed |
-| KMS abstraction — keys never exposed | New |
-| Redis-abstracted nonce store | New |
-| Notification service (email + SMS) | New |
-| Event indexer (in-memory, DB-ready) | New |
-| Admin dashboard `/dashboard` | New |
-| QR code on tracking page | New |
-| Human-readable timestamps | New |
-| Per-device rate limiting | New |
-| Manifest API routes | New |
-| Dashboard API routes | New |
+| `access_control` | Device registry, oracle authorization, role enforcement |
+| `state_machine` | Validates legal state transitions (DAG-based, abort on violation) |
+| `baggage_nft` | Creates on-chain baggage objects; records full state history |
+| `baggage_registry` | Shared registry mapping tag hashes to baggage object IDs |
+| `flight_manifest` | Expected vs actual bag count per flight; auto-detects mismatches on-chain |
+
+### Baggage lifecycle states
+
+```
+CheckedIn → SecurityCleared → Loaded → InTransit → Unloaded → OnConveyor → Delivered
+                                                                      ↕
+                                                                   Flagged
+```
+
+State transitions are enforced on-chain by `state_machine::validate_transition()` — invalid moves abort the transaction. Any state can transition to `Flagged`; recovery re-enters from `Loaded`.
+
+### Privacy by design
+
+- Physical RFID UIDs are SHA-256 hashed before any on-chain storage
+- Passenger PNR is hashed before being stored on-chain — no raw PII ever touches the blockchain
+- Off-chain contact details (email, phone) are linked via passenger hash in an isolated contact store
 
 ---
 
-## How to apply the upgrade
+## Security Model
 
-### Step 1 — Copy new contract
+### HMAC oracle authentication
+
+Every request from an IoT device is authenticated with HMAC-SHA256:
+
+```
+payload = METHOD | RELATIVE_PATH | TIMESTAMP | SHA256(BODY)
+```
+
+- Timestamp must be within ±30 seconds — prevents replay attacks
+- Body is SHA-256 hashed before inclusion — large payloads don't inflate the HMAC input
+- Uses `crypto.timingSafeEqual` for constant-time signature comparison
+
+### Key management (KMS abstraction)
+
+Private keys are loaded once at startup into an isolated KMS module. Raw key bytes never appear in API requests, response bodies, or application logs. To migrate to a cloud HSM (AWS KMS, GCP Cloud HSM), swap the `LocalKmsProvider` for the included `AwsKmsProvider` stub — no call-site changes required.
+
+### Additional protections
+
+- Per-device sliding window rate limiting (60 req/min)
+- Zod schema validation on all incoming request bodies
+- Helmet.js security headers on all routes
+- `cors` restricted to the configured frontend origin in production
+
+---
+
+## Backend (Node.js / TypeScript)
+
+### Key services
+
+| Service | Description |
+|---|---|
+| `baggage.service.ts` | Core check-in, state advance, anomaly flagging, exception resolution |
+| `manifest.service.ts` | Flight manifest create/load/unload/finalize operations |
+| `anomaly.service.ts` | Background timer — auto-flags bags with missing scans directly on-chain |
+| `event-listener.service.ts` | Polls on-chain events; feeds the indexer and notification service |
+| `notification.service.ts` | Sends email (SendGrid) and SMS (Twilio) on delivery and anomaly events |
+
+### API routes
+
+```
+POST   /api/baggage/checkin          Register bag on-chain (check-in kiosk)
+POST   /api/baggage/advance          Advance baggage state (scanner oracle)
+POST   /api/baggage/flag             Flag a bag with anomaly type
+POST   /api/baggage/resolve          Admin: resolve flagged exception
+GET    /api/baggage/:id              Fetch baggage object by on-chain ID
+GET    /api/baggage/tag/:rfidUid     Fetch baggage by physical RFID UID
+GET    /api/baggage/:id/events       SSE stream — live state updates for a bag
+
+POST   /api/manifest/create          Create flight manifest (loader oracle)
+POST   /api/manifest/bag-loaded      Confirm bag loaded onto aircraft
+POST   /api/manifest/in-flight       Lock manifest, set flight in progress
+POST   /api/manifest/bag-unloaded    Confirm bag unloaded at destination
+POST   /api/manifest/finalize        Finalize manifest; auto-detect mismatches
+GET    /api/manifest/:flightId       Fetch manifest status
+
+GET    /api/dashboard/stats          Aggregate system statistics
+GET    /api/dashboard/events         Recent on-chain events (filterable)
+GET    /api/dashboard/events/bag/:id Events for a specific bag
+GET    /health                       Service health and configuration check
+```
+
+---
+
+## Frontend (Next.js)
+
+- **Passenger tracker** — direct link or QR code scan opens `/track/<bagObjectId>` with live SSE-powered timeline
+- **Admin dashboard** — real-time flight manifest status, anomaly watchlist, recent event feed
+
+---
+
+## IoT Simulation
+
+The `iot-simulators` package simulates the full physical device pipeline:
+
+- Check-in kiosk scanner
+- Security scanner
+- Loader / ramp oracles
+- Conveyor and baggage claim scanners
+
+Each simulator signs its requests using the shared HMAC scheme, exercising the full authentication flow end-to-end.
+
+Run a complete simulated journey:
 
 ```bash
-cp contracts/sources/flight_manifest.move  <your-project>/contracts/sources/
-```
-
-No changes needed to the 4 existing Move files.
-
-### Step 2 — Update Move.toml version
-
-Change `version = "1.0.0"` to `version = "2.0.0"` in your `contracts/Move.toml`.
-
-### Step 3 — Redeploy contracts
-
-```bash
-cd <your-project>/contracts
-sui client publish --gas-budget 300000000 --json > deploy-output.json
-```
-
-Extract the new `ManifestRegistry` object ID:
-
-```bash
-python3 -c "
-import json, sys
-data = json.load(open('deploy-output.json'))
-for c in data['objectChanges']:
-    if c.get('type') == 'created' and 'ManifestRegistry' in str(c.get('objectType','')):
-        print('MANIFEST_REGISTRY_ID=' + c['objectId'])
-"
-```
-
-Add this to `backend/.env`.
-
-### Step 4 — Copy backend files
-
-Replace these files in your `backend/src/`:
-
-```
-lib/kms.ts                          ← new
-lib/nonce-store.ts                  ← new
-lib/event-indexer.ts                ← new
-lib/config.ts                       ← updated (adds MANIFEST_REGISTRY_ID + notification vars)
-middleware/oracle.middleware.ts     ← updated (HMAC re-enabled, per-device rate limit)
-services/baggage.service.ts         ← updated (uses KMS + nonce store)
-services/manifest.service.ts        ← new
-services/notification.service.ts    ← new
-services/event-listener.service.ts  ← updated (feeds indexer + notifications)
-api/manifest.routes.ts              ← new
-api/dashboard.routes.ts             ← new
-index.ts                            ← updated (wires new routes + KMS init)
-```
-
-### Step 5 — Copy IoT simulator files
-
-```
-iot-simulators/src/lib/oracle-client.ts   ← updated (HMAC fixed)
-iot-simulators/src/simulate-journey.ts    ← updated (manifest integration)
-```
-
-### Step 6 — Copy frontend files
-
-```
-frontend/src/pages/dashboard.tsx         ← new
-frontend/src/pages/track/[id].tsx        ← updated (QR + timestamps)
-```
-
-### Step 7 — Update backend/.env
-
-Add to your existing `.env`:
-
-```dotenv
-MANIFEST_REGISTRY_ID=0x...       # from redeploy
-
-# Notifications (optional — mocked if keys not set)
-SENDGRID_API_KEY=SG.your_key
-SENDGRID_FROM=noreply@baggagechain.io
-TWILIO_ACCOUNT_SID=AC_your_sid
-TWILIO_AUTH_TOKEN=your_token
-TWILIO_FROM_NUMBER=+1234567890
-ENABLE_EMAIL_NOTIFICATIONS=true
-ENABLE_SMS_NOTIFICATIONS=true
-OPS_EMAIL=ops@airport.example.com
-
-# Device keys (now loaded into KMS, keep existing values)
-CHECKIN_PRIVATE_KEY=suiprivkey1q...
-SECURITY_PRIVATE_KEY=suiprivkey1q...
-LOADER_PRIVATE_KEY=suiprivkey1q...
-RAMP_PRIVATE_KEY=suiprivkey1q...
-CONVEYOR_PRIVATE_KEY=suiprivkey1q...
-CLAIM_PRIVATE_KEY=suiprivkey1q...
-```
-
-### Step 8 — Update iot-simulators/.env
-
-Change `devicePrivKey` references — v2 uses `kmsKeyId` instead:
-
-```dotenv
-# Existing device keys remain — they're now loaded via KMS
-# Only DEVICE_HMAC_SECRET must match API_KEY in backend/.env
-DEVICE_HMAC_SECRET=change-this-to-a-strong-secret-min-32-chars
-```
-
-### Step 9 — Re-run device setup (optional)
-
-If you want fresh device keypairs with correct bech32 format:
-
-```bash
-cd scripts && npm run setup-devices
-```
-
-### Step 10 — Start everything
-
-```bash
-# Terminal 1
-cd backend && npm run dev
-
-# Terminal 2
-cd frontend && npm run dev
-
-# Terminal 3
 cd iot-simulators && npm run simulate
 ```
 
 ---
 
-## Verifying the upgrade
+## Getting Started
+
+### Prerequisites
+
+- Node.js 18+
+- Sui CLI (`cargo install --locked --git https://github.com/MystenLabs/sui.git sui`)
+- A funded Sui testnet wallet
+
+### 1. Deploy contracts
 
 ```bash
-# Health check — should show manifest registry ID
+cd contracts
+sui client publish --gas-budget 300000000 --json > deploy-output.json
+```
+
+Extract deployed object IDs:
+
+```bash
+python3 scripts/extract-ids.py deploy-output.json
+```
+
+### 2. Configure environment
+
+```bash
+cp backend/.env.example backend/.env
+```
+
+Fill in the values from the deploy output:
+
+```dotenv
+SUI_NETWORK=testnet
+PACKAGE_ID=0x...
+BAGGAGE_REGISTRY_ID=0x...
+MANIFEST_REGISTRY_ID=0x...
+ADMIN_CAP_ID=0x...
+
+API_KEY=<strong-random-secret-min-32-chars>
+PORT=3001
+
+# Notifications (optional — mocked in development if not set)
+SENDGRID_API_KEY=SG.your_key
+TWILIO_ACCOUNT_SID=AC_your_sid
+TWILIO_AUTH_TOKEN=your_token
+```
+
+### 3. Register IoT devices
+
+```bash
+cd scripts && npm run setup-devices
+```
+
+This generates keypairs for each device type (kiosk, scanner, loader, ramp, conveyor, claim) and registers them in the on-chain `OracleRegistry`.
+
+### 4. Start services
+
+```bash
+# Terminal 1 — backend
+cd backend && npm run dev
+
+# Terminal 2 — frontend
+cd frontend && npm run dev
+
+# Terminal 3 — IoT simulation
+cd iot-simulators && npm run simulate
+```
+
+### 5. Verify
+
+```bash
+# Service health
 curl http://localhost:3001/health
 
-# Dashboard stats
+# Dashboard stats (after simulation)
 curl http://localhost:3001/api/dashboard/stats
 
-# After simulation — check manifest status
+# Manifest status for flight 178
 curl http://localhost:3001/api/manifest/178
 ```
 
-Expected manifest response:
-```json
-{
-  "flightId": 178,
-  "expectedCount": 1,
-  "loadedCount": 1,
-  "unloadedCount": 1,
-  "hasMismatch": false,
-  "status": 4
-}
+---
+
+## Project Structure
+
+```
+baggagechain/
+├── contracts/
+│   └── sources/
+│       ├── access_control.move
+│       ├── state_machine.move
+│       ├── baggage_nft.move
+│       ├── baggage_registry.move
+│       └── flight_manifest.move
+├── backend/
+│   └── src/
+│       ├── api/              # Route handlers
+│       ├── lib/              # Sui client, KMS, nonce store, event indexer
+│       ├── middleware/       # Oracle auth, rate limiting, validation
+│       └── services/         # Business logic, anomaly detection, notifications
+├── frontend/
+│   └── src/
+│       └── pages/            # Passenger tracker, admin dashboard
+├── iot-simulators/
+│   └── src/                  # Device simulators and oracle client
+└── scripts/                  # Deploy helpers, device setup
 ```
 
 ---
 
-## HMAC signing — what changed
+## Tech Stack
 
-v1 had signing disabled. v2 uses this payload format on both client and server:
-
-```
-payload = METHOD|RELATIVE_PATH|TIMESTAMP|SHA256(BODY)
-```
-
-The key change from v1: the path is the relative path only (e.g. `/baggage/checkin`), and the body is hashed with SHA-256 before being included. Both sides call the same `buildSignaturePayload()` function — the server in `oracle.middleware.ts`, the client in `oracle-client.ts`.
-
----
-
-## KMS — what changed
-
-v1 called `loadKeypair(params.devicePrivKey)` and passed raw private keys through the API. v2 loads all keys into the KMS at startup and references them by `kmsKeyId` string (`"checkin"`, `"loader"`, etc.). Raw key bytes never travel through the request pipeline.
-
-To swap in AWS KMS for production: uncomment the `AwsKmsProvider` class in `kms.ts` and replace the `LocalKmsProvider` instantiation in `initKms()`.
+| Layer | Technology |
+|---|---|
+| Blockchain | Sui (Move smart contracts) |
+| Backend | Node.js, TypeScript, Express |
+| Frontend | Next.js, React, Tailwind CSS |
+| Real-time | Server-Sent Events (SSE) |
+| Validation | Zod |
+| Security | HMAC-SHA256, Helmet, express-rate-limit |
+| Notifications | SendGrid (email), Twilio (SMS) |
+| Key management | Local KMS with AWS KMS production stub |
 
 ---
 
-## Architecture changes
+## License
 
-```
-v1: IoT sim → HTTP (unsigned) → backend → loadKeypair(raw key) → Sui
-v2: IoT sim → HTTP (HMAC signed) → oracle middleware → KMS.sign(keyId) → Sui
-                                        ↓
-                                   event-indexer ← event-listener
-                                        ↓
-                                   dashboard API → /dashboard frontend
-                                        ↓
-                              notification.service → SendGrid / Twilio
-```
+MIT
