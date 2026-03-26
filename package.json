@@ -1,0 +1,17 @@
+{
+  "name": "baggagechain-v2",
+  "version": "2.0.0",
+  "private": true,
+  "description": "BaggageChain v2 — production-grade blockchain baggage tracking",
+  "scripts": {
+    "install:all":    "npm i --prefix backend && npm i --prefix iot-simulators && npm i --prefix frontend && npm i --prefix scripts",
+    "deploy":         "npm run deploy         --prefix scripts",
+    "setup-devices":  "npm run setup-devices  --prefix scripts",
+    "backend":        "npm run dev            --prefix backend",
+    "frontend":       "npm run dev            --prefix frontend",
+    "simulate":       "npm run simulate       --prefix iot-simulators",
+    "simulate:anomaly":"npm run simulate:anomaly --prefix iot-simulators",
+    "test:contracts": "cd contracts && sui move build --silence-warnings && sui move test",
+    "test:backend":   "npm test --prefix backend"
+  }
+}
