@@ -281,6 +281,3 @@ baggagechain/
 
 ---
 
-## License
-
-MIT
