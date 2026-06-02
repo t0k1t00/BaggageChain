@@ -8,33 +8,34 @@ BaggageChain records every baggage movement immutably on-chain, giving passenger
 
 ## Architecture
 
-```
-IoT Scanner / Kiosk
-      │
-      │  HMAC-signed request
-      ▼
-Oracle Middleware  ──►  KMS (key management)
-      │                       │
-      │                       ▼
-      │               Sign transaction
-      │                       │
-      ▼                       ▼
-  Validation            Sui Blockchain
-  (Zod schemas)        (Move contracts)
-      │                       │
-      ▼                       ▼
-Baggage Service         Event Listener
-      │                       │
-      ▼                       ▼
-Notification Service    Event Indexer
-(Email / SMS)                 │
-                              ▼
-                       Dashboard API  ──►  Admin Frontend
-                              │
-                              ▼
-                       Passenger Tracker (QR / direct link)
-```
+graph TB
+    IOT["IoT Scanner / Kiosk"] -->|HMAC-Signed Request| ORACLE["Oracle Middleware"]
 
+    ORACLE --> VALIDATION["Validation Layer\n(Zod Schemas)"]
+    ORACLE --> KMS["Key Management Service"]
+
+    KMS --> SIGN["Transaction Signing"]
+    SIGN --> SUI["Sui Blockchain\n(Move Smart Contracts)"]
+
+    VALIDATION --> BAGGAGE["Baggage Service"]
+
+    SUI --> LISTENER["Blockchain Event Listener"]
+
+    BAGGAGE --> NOTIFY["Notification Service\n(Email / SMS)"]
+
+    LISTENER --> INDEXER["Event Indexer"]
+
+    INDEXER --> DASHBOARD["Dashboard API"]
+
+    DASHBOARD --> ADMIN["Admin Frontend"]
+    DASHBOARD --> TRACKER["Passenger Tracker\n(QR Code / Direct Link)"]
+
+    style ORACLE fill:#10b981,stroke:#059669,stroke-width:3px,color:#fff
+    style SUI fill:#2563eb,stroke:#1d4ed8,stroke-width:3px,color:#fff
+    style KMS fill:#f59e0b,stroke:#d97706,stroke-width:2px,color:#fff
+    style LISTENER fill:#0ea5e9,stroke:#0284c7,stroke-width:2px,color:#fff
+    style DASHBOARD fill:#8b5cf6,stroke:#7c3aed,stroke-width:2px,color:#fff
+    style NOTIFY fill:#ef4444,stroke:#dc2626,stroke-width:2px,color:#fff
 ---
 
 ## Smart Contracts (Move)
