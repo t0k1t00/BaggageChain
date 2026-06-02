@@ -8,27 +8,28 @@ BaggageChain records every baggage movement immutably on-chain, giving passenger
 
 ## Architecture
 
+```mermaid
 graph TB
-    IOT["IoT Scanner / Kiosk"] -->|HMAC-Signed Request| ORACLE["Oracle Middleware"]
+    IOT["IoT Scanner / Kiosk"] -->|"HMAC-Signed Request"| ORACLE["Oracle Middleware"]
 
-    ORACLE --> VALIDATION["Validation Layer\n(Zod Schemas)"]
+    ORACLE --> VALIDATION["Validation Layer<br/>Zod Schemas"]
     ORACLE --> KMS["Key Management Service"]
 
     KMS --> SIGN["Transaction Signing"]
-    SIGN --> SUI["Sui Blockchain\n(Move Smart Contracts)"]
+    SIGN --> SUI["Sui Blockchain<br/>Move Smart Contracts"]
 
     VALIDATION --> BAGGAGE["Baggage Service"]
 
     SUI --> LISTENER["Blockchain Event Listener"]
 
-    BAGGAGE --> NOTIFY["Notification Service\n(Email / SMS)"]
+    BAGGAGE --> NOTIFY["Notification Service<br/>Email / SMS"]
 
     LISTENER --> INDEXER["Event Indexer"]
 
     INDEXER --> DASHBOARD["Dashboard API"]
 
     DASHBOARD --> ADMIN["Admin Frontend"]
-    DASHBOARD --> TRACKER["Passenger Tracker\n(QR Code / Direct Link)"]
+    DASHBOARD --> TRACKER["Passenger Tracker<br/>QR Code / Direct Link"]
 
     style ORACLE fill:#10b981,stroke:#059669,stroke-width:3px,color:#fff
     style SUI fill:#2563eb,stroke:#1d4ed8,stroke-width:3px,color:#fff
@@ -36,6 +37,7 @@ graph TB
     style LISTENER fill:#0ea5e9,stroke:#0284c7,stroke-width:2px,color:#fff
     style DASHBOARD fill:#8b5cf6,stroke:#7c3aed,stroke-width:2px,color:#fff
     style NOTIFY fill:#ef4444,stroke:#dc2626,stroke-width:2px,color:#fff
+```
 ---
 
 ## Smart Contracts (Move)
